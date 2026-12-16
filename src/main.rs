@@ -4,6 +4,8 @@
 mod desktop;
 #[cfg(windows)]
 mod fade;
+#[cfg(windows)]
+mod portable;
 
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -13,6 +15,7 @@ enum Mode {
     Clear = 1,
     Smoke = 2,
     Fade = 4,
+    Classic = 5,
 }
 
 #[cfg(any(windows, test))]
@@ -21,13 +24,14 @@ impl Mode {
         // ACCENT_DISABLED or ACCENT_ENABLE_TRANSPARENTGRADIENT, in AABBGGRR.
         match self {
             Self::Default | Self::Fade => (0, 0),
-            Self::Clear => (2, 0),
+            Self::Clear | Self::Classic => (2, 0),
             Self::Smoke => (2, 0x80000000),
         }
     }
 
     fn from_id(id: isize) -> Option<Self> {
         match id {
+            5 => Some(Self::Classic),
             4 => Some(Self::Fade),
             3 => Some(Self::Default),
             1 => Some(Self::Clear),
@@ -65,7 +69,13 @@ mod tests {
 
     #[test]
     fn menu_ids_round_trip_and_ignore_unrecognized_commands() {
-        for mode in [Mode::Default, Mode::Clear, Mode::Smoke, Mode::Fade] {
+        for mode in [
+            Mode::Default,
+            Mode::Clear,
+            Mode::Smoke,
+            Mode::Fade,
+            Mode::Classic,
+        ] {
             assert_eq!(Mode::from_id(mode as isize), Some(mode));
         }
         assert_eq!(Mode::from_id(0), None);

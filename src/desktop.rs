@@ -1,4 +1,4 @@
-use crate::Mode;
+use crate::{portable, Mode};
 use std::{mem::size_of, ptr::null_mut, sync::OnceLock};
 use windows_sys::{
     core::{s, w, PCWSTR},
@@ -34,7 +34,7 @@ struct Attribute {
 
 type SetAttribute = unsafe extern "system" fn(HWND, *mut Attribute) -> i32;
 
-unsafe fn apply(mode: Mode) -> Result<(), PCWSTR> {
+unsafe fn apply_native(mode: Mode) -> Result<(), PCWSTR> {
     let proc = GetProcAddress(
         GetModuleHandleW(w!("user32.dll")),
         s!("SetWindowCompositionAttribute"),
@@ -109,12 +109,12 @@ unsafe fn check(hwnd: HWND) {
             .is_null()
         })
         .count();
-    let hint = if modern > 0 {
-        "A composition bridge suggests a modern XAML taskbar. Its background can hide Clear and Smoke."
+    let engine = if portable::running() {
+        "TranslucentTB 2026.4 process running"
     } else {
-        "No direct composition bridge detected. This does not rule out XAML."
+        "Native Win32"
     };
-    let report = format!("ClearTaskBar 0.2.0\nTaskbars found: {}\nWith composition bridge: {modern}\nMode: {:?}\n\n{hint}\n\nFade reduces opacity for the entire bar, including icons. Windows default removes the effect.", bars.len(), current(hwnd));
+    let report = format!("ClearTaskBar {}\nTaskbars found: {}\nWith composition bridge: {modern}\nMode: {:?}\n{engine}",env!("CARGO_PKG_VERSION"), bars.len(), current(hwnd));
     let wide: Vec<_> = report.encode_utf16().chain([0]).collect();
     MessageBoxW(
         hwnd,
@@ -152,18 +152,40 @@ unsafe fn current(hwnd: HWND) -> Mode {
     Mode::from_id(GetWindowLongPtrW(hwnd, GWLP_USERDATA)).unwrap_or(Mode::Default)
 }
 
-unsafe fn select(hwnd: HWND, mode: Mode) {
-    if let Err(reason) = apply(mode) {
-        let reset = apply(Mode::Default);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        warn(reason);
-        if reset.is_err() {
-            warn(w!(
-                "Could not confirm reset. Restart Windows Explorer if an effect remains."
-            ));
+const WATCH: usize = 7;
+
+unsafe fn change(hwnd: HWND, mode: Mode) -> Result<(), PCWSTR> {
+    let previous = current(hwnd);
+    if portable::external() {
+        return Err(w!(
+            "Please exit the other TranslucentTB instance before applying an effect."
+        ));
+    }
+    if mode == Mode::Clear && portable::running() {
+        return Ok(());
+    }
+    portable::stop()?;
+    KillTimer(hwnd, WATCH);
+    if previous != Mode::Clear && previous != Mode::Default && mode == Mode::Clear {
+        apply_native(Mode::Default)?;
+    }
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    if mode == Mode::Clear {
+        portable::start()?;
+        SetTimer(hwnd, WATCH, 1500, None);
+    } else if mode != Mode::Default || previous != Mode::Clear {
+        if let Err(reason) = apply_native(mode) {
+            let _ = apply_native(Mode::Default);
+            return Err(reason);
         }
-    } else {
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, mode as isize);
+    }
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, mode as isize);
+    Ok(())
+}
+
+unsafe fn select(hwnd: HWND, mode: Mode) {
+    if let Err(reason) = change(hwnd, mode) {
+        warn(reason);
     }
 }
 
@@ -179,7 +201,8 @@ unsafe fn menu(hwnd: HWND) {
         return;
     }
     for (mode, label) in [
-        (Mode::Clear, w!("Clear")),
+        (Mode::Clear, w!("Clear (TranslucentTB 2026.4)")),
+        (Mode::Classic, w!("Clear (classic Win32)")),
         (Mode::Smoke, w!("Smoke (50% black)")),
         (
             Mode::Fade,
@@ -187,6 +210,9 @@ unsafe fn menu(hwnd: HWND) {
         ),
         (Mode::Default, w!("Windows default")),
     ] {
+        if mode == Mode::Clear && !portable::bundled() {
+            continue;
+        }
         let flags = if mode as isize == GetWindowLongPtrW(hwnd, GWLP_USERDATA) {
             MF_CHECKED
         } else {
@@ -221,11 +247,25 @@ unsafe fn menu(hwnd: HWND) {
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         TRAY if matches!(lp as u32, WM_LBUTTONUP | WM_RBUTTONUP) => menu(hwnd),
+        WM_TIMER if wp == WATCH => {
+            if !portable::running() {
+                KillTimer(hwnd, WATCH);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, Mode::Default as isize);
+                warn(w!("TranslucentTB exited. Clear is off. If unexpected, check the Windows 11 requirements in README.md."));
+            }
+        }
         WM_DESTROY => {
-            let restored = apply(Mode::Default);
+            KillTimer(hwnd, WATCH);
+            let restored = if current(hwnd) == Mode::Clear || portable::running() {
+                portable::stop()
+            } else if current(hwnd) != Mode::Default {
+                apply_native(Mode::Default)
+            } else {
+                Ok(())
+            };
             icon(hwnd, NIM_DELETE);
-            if restored.is_err() {
-                warn(w!("Could not confirm restoration. Restart Windows Explorer if the effect remains."));
+            if let Err(reason) = restored {
+                warn(reason);
             }
             PostQuitMessage(0);
         }
@@ -283,7 +323,14 @@ pub fn run() {
             ));
             return;
         }
-        select(hwnd, Mode::Clear);
+        select(
+            hwnd,
+            if portable::bundled() {
+                Mode::Clear
+            } else {
+                Mode::Classic
+            },
+        );
         let mut msg = MSG::default();
         loop {
             match GetMessageW(&mut msg, null_mut(), 0, 0) {
