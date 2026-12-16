@@ -1,54 +1,68 @@
-# ClearTaskBar 0.3.0
+# ClearTaskBar 0.4.0
 
-Windows 11 x64 test bundle. The Rust tray controller starts the official
-[TranslucentTB 2026.4 portable app](https://github.com/TranslucentTB/TranslucentTB/releases/tag/2026.4)
-as a separate process for **Clear**. This mode uses its background styling
-engine. The supplied profile requests zero background alpha, no border and
-no overrides for maximized windows, Start, Search, Task View or battery saver.
-Icon and clock opacity stay under Windows control.
+Experimental Windows 11 x64 taskbar styling in Rust. One tray app controls
+a Rust XAML extension. No other styling app, setup program or startup entry
+is required.
 
-## Test the bundle
+## Run
 
-1. Select **Restore and exit** in older ClearTaskBar versions. Exit any
-   running TranslucentTB or other taskbar styling apps.
-2. Extract the **whole ZIP** into a new folder. Keep the TranslucentTB-2026.4
-   folder beside the unsigned controller. Run only **cleartaskbar.exe**.
-3. Clear starts automatically. Two tray icons are expected. Hover to find
-   ClearTaskBar and use that menu for mode changes. The second icon lets you
-   exit TranslucentTB independently if the controller stops unexpectedly.
-4. Compare Clear against **Windows default** over a detailed wallpaper.
-   Try maximizing a window, opening Start and checking secondary displays.
-   Verify that the background disappears and the icons remain fully visible.
-5. Choose **Restore and exit**. Confirm both tray apps close. If the other
-   icon remains, exit TranslucentTB there. Restart Windows Explorer from
-   Task Manager if the taskbar does not recover.
+1. Choose **Restore and exit** in the previous version and close any other
+   taskbar customization utilities. If testing after v0.3, also check that
+   TranslucentTB has exited. Restart Windows Explorer if its previous XAML
+   diagnostics session is still active.
+2. Extract the complete ZIP into a fresh local folder. Keep
+   `cleartaskbar_xaml.dll` beside `cleartaskbar.exe`. Run only the EXE
+   as your normal user. Both files are unsigned test binaries.
+3. **Clear (Windows 11 XAML)** starts automatically. It targets the background
+   and top border while leaving icons, the clock and Start at normal opacity.
+   Use the ClearTaskBar tray icon, possibly under the hidden icons arrow.
+4. Choose **Windows default** to restore styling, or **Restore and exit**
+   to close the tray app too.
 
-**Taskbar check** reports process status, not visual success. The portable
-release requires Windows 11 and the Microsoft.VCLibs.140.00 and
-Microsoft.UI.Xaml.2.8 frameworks. Note any missing dependency message.
-No startup entry is added. Settings in this bundle are fixed and separate
-from Store installations.
+## What runs inside Explorer
 
-## Native modes
+The controller uses Microsoft's InitializeXamlDiagnosticsEx API for the
+current shell's taskbar. Windows loads the Rust DLL inside Windows Explorer.
+It observes XAML changes and sets opacity to zero only for BackgroundFill
+and BackgroundStroke rectangles under TaskbarFrame. It keeps weak references
+on the owning UI thread and saves each local opacity value for restoration.
+While Clear is active a timer checks for a lost controller every 1.5 seconds.
 
-Without the bundled folder, the Rust executable starts in **Clear (classic
-Win32)**. This mode and Smoke use an undocumented window accent API which
-can be obscured by XAML. Fade affects the entire bar including icons.
-Switching away from bundled Clear asks the launched app to exit first.
+The extension can stay loaded in Explorer after styling stops. Bugs in
+the extension could affect Explorer. To unload it, recover from a stuck
+effect or unlock the DLL before updating, exit ClearTaskBar and restart
+**Windows Explorer** from Task Manager (Ctrl+Shift+Esc). Save any file
+operations first.
+
+## Check a Windows build
+
+Open **Taskbar check**. A positive transparent background fill count means
+the extension found at least one fill and the opacity call succeeded.
+It cannot verify the final pixels. The diagnostics HRESULT refers to
+session startup only. If no fill is confirmed after seven seconds, Clear
+switches off. Windows builds can change the XAML tree or block diagnostics.
+Record the check results and the OS build from `winver` if this happens.
+
+Compare Clear and Windows default over a bright wallpaper. Check each
+monitor, maximize a window, open Start, and confirm the icons stay readable
+and clickable. Test switching modes, restarting Explorer and exiting.
+The controller requests Clear again when Explorer recreates its tray.
+
+Classic Clear and Smoke use a Win32 accent that some XAML taskbars obscure.
+Fade explicitly changes opacity for the whole bar, including icons.
 
 ## Build
 
-Use stable Rust on Windows x64 with the MSVC C++ build tools. Run
-`cargo test --locked` and `cargo build --release --locked`. To reproduce
-the combined ZIP, download TranslucentTB-portable-x64.zip from the release
-above, clone the upstream repository including tag 2026.4 into a sibling
-folder named TranslucentTB, and run
+Install stable Rust and the Visual Studio C++ build tools for the x64 MSVC
+target. Run from the repository root on Windows x64
 
 ```powershell
-python packaging/bundle.py target/release/cleartaskbar.exe TranslucentTB-portable-x64.zip ../TranslucentTB ClearTaskBar-win11.zip
+cargo test --locked
+cargo build --release --locked
+.\target\release\cleartaskbar.exe
 ```
 
-The packager checks the published download SHA-256 and matching source commit.
-ClearTaskBar is MIT licensed. TranslucentTB is a separate GPLv3 program.
-The combined ZIP includes its unchanged binaries, license and corresponding
-source archive at commit 05bbdf57c8a185bfbb44e5f11457e45365994e82.
+Distribute both files from target/release together. The DLL uses the
+windows 0.36 bindings for Windows.UI.Xaml. The controller and tray use
+windows-sys. The unit tests cover target selection, menu IDs and classic
+accent values. Windows shell integration requires a live desktop.

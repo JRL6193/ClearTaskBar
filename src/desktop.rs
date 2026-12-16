@@ -1,4 +1,4 @@
-use crate::{portable, Mode};
+use crate::{shared::CONTROLLER as CLASS, xaml, Mode};
 use std::{mem::size_of, ptr::null_mut, sync::OnceLock};
 use windows_sys::{
     core::{s, w, PCWSTR},
@@ -9,7 +9,6 @@ use windows_sys::{
     },
 };
 
-const CLASS: PCWSTR = w!("ClearTaskBar.Tray");
 const TRAY: u32 = WM_APP + 1;
 const CHECK: usize = 101;
 const EXIT: usize = 100;
@@ -109,11 +108,7 @@ unsafe fn check(hwnd: HWND) {
             .is_null()
         })
         .count();
-    let engine = if portable::running() {
-        "TranslucentTB 2026.4 process running"
-    } else {
-        "Native Win32"
-    };
+    let engine = xaml::report();
     let report = format!("ClearTaskBar {}\nTaskbars found: {}\nWith composition bridge: {modern}\nMode: {:?}\n{engine}",env!("CARGO_PKG_VERSION"), bars.len(), current(hwnd));
     let wide: Vec<_> = report.encode_utf16().chain([0]).collect();
     MessageBoxW(
@@ -156,23 +151,17 @@ const WATCH: usize = 7;
 
 unsafe fn change(hwnd: HWND, mode: Mode) -> Result<(), PCWSTR> {
     let previous = current(hwnd);
-    if portable::external() {
-        return Err(w!(
-            "Please exit the other TranslucentTB instance before applying an effect."
-        ));
-    }
-    if mode == Mode::Clear && portable::running() {
-        return Ok(());
-    }
-    portable::stop()?;
     KillTimer(hwnd, WATCH);
-    if previous != Mode::Clear && previous != Mode::Default && mode == Mode::Clear {
+    if previous == Mode::Clear && mode != Mode::Clear {
+        xaml::stop(hwnd);
+    }
+    if mode == Mode::Clear && !matches!(previous, Mode::Clear | Mode::Default) {
         apply_native(Mode::Default)?;
     }
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     if mode == Mode::Clear {
-        portable::start()?;
-        SetTimer(hwnd, WATCH, 1500, None);
+        xaml::start(hwnd)?;
+        SetTimer(hwnd, WATCH, 7000, None);
     } else if mode != Mode::Default || previous != Mode::Clear {
         if let Err(reason) = apply_native(mode) {
             let _ = apply_native(Mode::Default);
@@ -201,7 +190,7 @@ unsafe fn menu(hwnd: HWND) {
         return;
     }
     for (mode, label) in [
-        (Mode::Clear, w!("Clear (TranslucentTB 2026.4)")),
+        (Mode::Clear, w!("Clear (Windows 11 XAML)")),
         (Mode::Classic, w!("Clear (classic Win32)")),
         (Mode::Smoke, w!("Smoke (50% black)")),
         (
@@ -210,9 +199,6 @@ unsafe fn menu(hwnd: HWND) {
         ),
         (Mode::Default, w!("Windows default")),
     ] {
-        if mode == Mode::Clear && !portable::bundled() {
-            continue;
-        }
         let flags = if mode as isize == GetWindowLongPtrW(hwnd, GWLP_USERDATA) {
             MF_CHECKED
         } else {
@@ -248,16 +234,18 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     match msg {
         TRAY if matches!(lp as u32, WM_LBUTTONUP | WM_RBUTTONUP) => menu(hwnd),
         WM_TIMER if wp == WATCH => {
-            if !portable::running() {
-                KillTimer(hwnd, WATCH);
+            KillTimer(hwnd, WATCH);
+            if current(hwnd) == Mode::Clear && xaml::count() == 0 {
+                xaml::stop(hwnd);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, Mode::Default as isize);
-                warn(w!("TranslucentTB exited. Clear is off. If unexpected, check the Windows 11 requirements in README.md."));
+                warn(w!("No taskbar background confirmed. Clear was turned off. Check Taskbar check for the diagnostics code, or try classic Clear."));
             }
         }
         WM_DESTROY => {
             KillTimer(hwnd, WATCH);
-            let restored = if current(hwnd) == Mode::Clear || portable::running() {
-                portable::stop()
+            xaml::stop(hwnd);
+            let restored = if current(hwnd) == Mode::Clear {
+                Ok(())
             } else if current(hwnd) != Mode::Default {
                 apply_native(Mode::Default)
             } else {
@@ -323,14 +311,7 @@ pub fn run() {
             ));
             return;
         }
-        select(
-            hwnd,
-            if portable::bundled() {
-                Mode::Clear
-            } else {
-                Mode::Classic
-            },
-        );
+        select(hwnd, Mode::Clear);
         let mut msg = MSG::default();
         loop {
             match GetMessageW(&mut msg, null_mut(), 0, 0) {

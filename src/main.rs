@@ -5,7 +5,9 @@ mod desktop;
 #[cfg(windows)]
 mod fade;
 #[cfg(windows)]
-mod portable;
+mod shared;
+#[cfg(windows)]
+mod xaml;
 
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq)]
