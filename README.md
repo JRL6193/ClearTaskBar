@@ -17,7 +17,7 @@ Windows accepts the request. This version has no XAML backend.
    icon in the system tray (check the hidden icons arrow). Hover to find
    the ClearTaskBar tooltip.
 3. Compare **Smoke** (50% black), **Clear** and **Windows default** over
-   a bright wallpaper. The check mark shows the requested mode. Selecting
+   a bright wallpaper. A check mark means the API accepted the mode. Selecting
    it again reapplies it if Explorer repaints the background.
 4. Choose **Restore and exit** to disable the override and ask Explorer to
    redraw. If the app crashes or styling remains, open Task Manager with
@@ -49,3 +49,19 @@ cargo build --release --locked
 
 Unit tests cover the requested accent values and menu IDs. Visual effects
 and shell recovery require a Windows desktop.
+
+## If Clear and Smoke look identical
+
+Open **Taskbar check** and note the number of composition bridges and your
+Windows build (Win+R, then `winver`). A bridge is a clue that Explorer draws
+XAML over the window accent. API success alone cannot verify visible changes.
+
+**Fade entire bar** is an optional test using a layered window at 65% opacity.
+This also fades icons and text. It skips taskbars already using another layered
+effect and can fail on some Windows versions. Choose **Windows default** to
+undo it. Test with other styling utilities closed.
+
+For background-only transparency on a modern Windows 11 taskbar, a separate
+option is the [SimplyTransparent theme](https://github.com/ramensoftware/windows-11-taskbar-styling-guide/tree/main/Themes/SimplyTransparent)
+in Windhawk's Windows 11 Taskbar Styler. Exit ClearTaskBar before testing it.
+ClearTaskBar does not install or manage Windhawk.

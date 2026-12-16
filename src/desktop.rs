@@ -11,6 +11,7 @@ use windows_sys::{
 
 const CLASS: PCWSTR = w!("ClearTaskBar.Tray");
 const TRAY: u32 = WM_APP + 1;
+const CHECK: usize = 101;
 const EXIT: usize = 100;
 static RECREATED: OnceLock<u32> = OnceLock::new();
 
@@ -37,9 +38,8 @@ unsafe fn apply(mode: Mode) -> Result<(), PCWSTR> {
     let proc = GetProcAddress(
         GetModuleHandleW(w!("user32.dll")),
         s!("SetWindowCompositionAttribute"),
-    )
-    .ok_or(w!("Windows does not provide the required composition API."))?;
-    let set: SetAttribute = std::mem::transmute(proc);
+    );
+    let set: Option<SetAttribute> = std::mem::transmute(proc);
     let (state, color) = mode.accent();
     let mut accent = Accent {
         state,
@@ -52,23 +52,23 @@ unsafe fn apply(mode: Mode) -> Result<(), PCWSTR> {
         data: &mut accent,
         bytes: size_of::<Accent>(),
     }; // WCA_ACCENT_POLICY
-    let mut found = false;
+    let bars = taskbars();
     let mut failed = false;
-    for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
-        let mut bar = null_mut();
-        loop {
-            bar = FindWindowExW(null_mut(), bar, class, std::ptr::null());
-            if bar.is_null() {
-                break;
+    for &bar in &bars {
+        failed |= !crate::fade::update(bar, mode == Mode::Fade);
+        if mode == Mode::Fade {
+            // Clear the prior accent if available. Fade works independently.
+            if let Some(set) = set {
+                set(bar, &mut attr);
             }
-            found = true;
-            failed |= set(bar, &mut attr) == 0;
+        } else {
+            failed |= set.is_none_or(|set| set(bar, &mut attr) == 0);
             if mode == Mode::Default {
-                // Ask Explorer to redraw using its own theme.
                 PostMessageW(bar, WM_DWMCOMPOSITIONCHANGED, 0, 0);
             }
         }
     }
+    let found = !bars.is_empty();
     if !found {
         Err(w!(
             "No Windows taskbar found. Try again once Explorer is running."
@@ -78,6 +78,50 @@ unsafe fn apply(mode: Mode) -> Result<(), PCWSTR> {
     } else {
         Ok(())
     }
+}
+
+unsafe fn taskbars() -> Vec<HWND> {
+    let mut bars = Vec::new();
+    for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+        let mut bar = null_mut();
+        loop {
+            bar = FindWindowExW(null_mut(), bar, class, std::ptr::null());
+            if bar.is_null() {
+                break;
+            }
+            bars.push(bar);
+        }
+    }
+    bars
+}
+
+unsafe fn check(hwnd: HWND) {
+    let bars = taskbars();
+    let modern = bars
+        .iter()
+        .filter(|&&bar| {
+            !FindWindowExW(
+                bar,
+                null_mut(),
+                w!("Windows.UI.Composition.DesktopWindowContentBridge"),
+                std::ptr::null(),
+            )
+            .is_null()
+        })
+        .count();
+    let hint = if modern > 0 {
+        "A composition bridge suggests a modern XAML taskbar. Its background can hide Clear and Smoke."
+    } else {
+        "No direct composition bridge detected. This does not rule out XAML."
+    };
+    let report = format!("ClearTaskBar 0.2.0\nTaskbars found: {}\nWith composition bridge: {modern}\nMode: {:?}\n\n{hint}\n\nFade reduces opacity for the entire bar, including icons. Windows default removes the effect.", bars.len(), current(hwnd));
+    let wide: Vec<_> = report.encode_utf16().chain([0]).collect();
+    MessageBoxW(
+        hwnd,
+        wide.as_ptr(),
+        w!("Taskbar check"),
+        MB_OK | MB_ICONINFORMATION,
+    );
 }
 
 unsafe fn warn(text: PCWSTR) {
@@ -109,9 +153,17 @@ unsafe fn current(hwnd: HWND) -> Mode {
 }
 
 unsafe fn select(hwnd: HWND, mode: Mode) {
-    SetWindowLongPtrW(hwnd, GWLP_USERDATA, mode as isize);
     if let Err(reason) = apply(mode) {
+        let reset = apply(Mode::Default);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         warn(reason);
+        if reset.is_err() {
+            warn(w!(
+                "Could not confirm reset. Restart Windows Explorer if an effect remains."
+            ));
+        }
+    } else {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, mode as isize);
     }
 }
 
@@ -129,9 +181,13 @@ unsafe fn menu(hwnd: HWND) {
     for (mode, label) in [
         (Mode::Clear, w!("Clear")),
         (Mode::Smoke, w!("Smoke (50% black)")),
+        (
+            Mode::Fade,
+            w!("Fade entire bar including icons (65% opacity)"),
+        ),
         (Mode::Default, w!("Windows default")),
     ] {
-        let flags = if mode == current(hwnd) {
+        let flags = if mode as isize == GetWindowLongPtrW(hwnd, GWLP_USERDATA) {
             MF_CHECKED
         } else {
             MF_STRING
@@ -139,6 +195,7 @@ unsafe fn menu(hwnd: HWND) {
         AppendMenuW(popup, flags, mode as usize, label);
     }
     AppendMenuW(popup, MF_SEPARATOR, 0, std::ptr::null());
+    AppendMenuW(popup, MF_STRING, CHECK, w!("Taskbar check..."));
     AppendMenuW(popup, MF_STRING, EXIT, w!("Restore and exit"));
     SetForegroundWindow(hwnd);
     let command = TrackPopupMenu(
@@ -154,6 +211,8 @@ unsafe fn menu(hwnd: HWND) {
     DestroyMenu(popup);
     if command as usize == EXIT {
         DestroyWindow(hwnd);
+    } else if command as usize == CHECK {
+        check(hwnd);
     } else if let Some(mode) = Mode::from_id(command as isize) {
         select(hwnd, mode);
     }
